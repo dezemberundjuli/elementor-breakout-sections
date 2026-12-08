@@ -22,6 +22,9 @@
 	let scheduled = false;
 	let observerStarted = false;
 	let editorFallbackStarted = false;
+	let fontObserverStarted = false;
+	let resizeObserver = null;
+	const observedElements = new Set();
 
 	const originalInlineStyles = new WeakMap();
 	const processedElements = new Set();
@@ -38,7 +41,10 @@
 		const original = {};
 
 		styleProperties.forEach((property) => {
-			original[property] = element.style.getPropertyValue(property);
+			original[property] = {
+				value: element.style.getPropertyValue(property),
+				priority: element.style.getPropertyPriority(property),
+			};
 		});
 
 		originalInlineStyles.set(element, original);
@@ -52,8 +58,8 @@
 		}
 
 		styleProperties.forEach((property) => {
-			if (original[property]) {
-				element.style.setProperty(property, original[property]);
+			if (original[property].value) {
+				element.style.setProperty(property, original[property].value, original[property].priority);
 			} else {
 				element.style.removeProperty(property);
 			}
@@ -62,6 +68,14 @@
 		element.classList.remove('breakout-ready');
 		originalInlineStyles.delete(element);
 		processedElements.delete(element);
+	}
+
+	// Only write changed values to avoid unnecessary style invalidations.
+	function setStyle(element, property, value, priority = '') {
+		if (element.style.getPropertyValue(property) !== value ||
+			element.style.getPropertyPriority(property) !== priority) {
+			element.style.setProperty(property, value, priority);
+		}
 	}
 
 	function stretchBreakout(element) {
@@ -73,14 +87,17 @@
 		processedElements.add(element);
 
 		const viewportWidth = getViewportWidth();
+		if (!viewportWidth || !element.getClientRects().length) {
+			return;
+		}
 
-		element.style.setProperty('position', 'relative');
-		element.style.setProperty('width', viewportWidth + 'px', 'important');
-		element.style.setProperty('max-width', viewportWidth + 'px', 'important');
-		element.style.setProperty('margin-left', '0');
-		element.style.setProperty('margin-right', '0');
-		element.style.setProperty('box-sizing', 'border-box');
-		element.style.setProperty('z-index', '1');
+		setStyle(element, 'position', 'relative');
+		setStyle(element, 'width', viewportWidth + 'px', 'important');
+		setStyle(element, 'max-width', viewportWidth + 'px', 'important');
+		setStyle(element, 'margin-left', '0px');
+		setStyle(element, 'margin-right', '0px');
+		setStyle(element, 'box-sizing', 'border-box');
+		setStyle(element, 'z-index', '1');
 
 		/**
 		 * Important:
@@ -92,20 +109,27 @@
 		 */
 		const rect = element.getBoundingClientRect();
 		const currentLeft = parseFloat(window.getComputedStyle(element).left) || 0;
-		const naturalLeft = rect.left - currentLeft;
-		const targetLeft = -naturalLeft;
+		// rect.left is viewport-relative, but the target is the document's
+		// left edge. Including scrollX prevents an existing horizontal scroll
+		// offset from becoming part of the breakout's width/position error.
+		const documentLeft = rect.left + window.scrollX;
+		const targetLeft = currentLeft - documentLeft;
 
 		if (Math.abs(currentLeft - targetLeft) > 0.5) {
-			element.style.setProperty('left', targetLeft + 'px');
+			setStyle(element, 'left', targetLeft + 'px');
 		}
 
-		element.classList.add('breakout-ready');
+		// Adding an existing class still emits a class mutation in browsers.
+		// Guard it to prevent the MutationObserver from scheduling itself.
+		if (!element.classList.contains('breakout-ready')) {
+			element.classList.add('breakout-ready');
+		}
 	}
 
 	function cleanupRemovedBreakouts() {
 		processedElements.forEach((element) => {
 			if (!document.documentElement.contains(element)) {
-				processedElements.delete(element);
+				restoreOriginalInlineStyles(element);
 				return;
 			}
 
@@ -115,15 +139,45 @@
 		});
 	}
 
+	// Observe layout containers, not the individual slideshow images. The
+	// browser can change their dimensions after load without a window resize.
+	function syncResizeObserver(breakouts) {
+		if (typeof window.ResizeObserver !== 'function') {
+			return;
+		}
+
+		if (!resizeObserver) {
+			resizeObserver = new ResizeObserver(scheduleStretchBreakouts);
+		}
+
+		const next = new Set();
+		breakouts.forEach((element) => {
+			for (let node = element; node; node = node.parentElement) {
+				next.add(node);
+			}
+		});
+
+		observedElements.forEach((element) => {
+			if (!next.has(element)) {
+				resizeObserver.unobserve(element);
+				observedElements.delete(element);
+			}
+		});
+
+		next.forEach((element) => {
+			if (!observedElements.has(element)) {
+				resizeObserver.observe(element);
+				observedElements.add(element);
+			}
+		});
+	}
+
 	function stretchBreakouts() {
 		cleanupRemovedBreakouts();
 
 		const breakouts = document.querySelectorAll('.breakout-section');
 
-		if (!breakouts.length) {
-			return;
-		}
-
+		syncResizeObserver(breakouts);
 		breakouts.forEach(stretchBreakout);
 	}
 
@@ -162,7 +216,8 @@
 					if (
 						mutation.target.classList.contains('breakout-section') ||
 						processedElements.has(mutation.target) ||
-						mutation.target.closest('.breakout-section')
+						mutation.target.closest('.breakout-section') ||
+						observedElements.has(mutation.target)
 					) {
 						scheduleStretchBreakouts();
 						return;
@@ -220,9 +275,14 @@
 		observeBreakoutChanges();
 		scheduleStretchBreakouts();
 		startEditorFallback();
+		if (!fontObserverStarted && document.fonts && document.fonts.ready) {
+			fontObserverStarted = true;
+			document.fonts.ready.then(scheduleStretchBreakouts);
+		}
 	}
 
 	window.addEventListener('load', initBreakouts);
+	window.addEventListener('pageshow', initBreakouts);
 	window.addEventListener('resize', scheduleStretchBreakouts);
 
 	document.addEventListener('DOMContentLoaded', initBreakouts);
