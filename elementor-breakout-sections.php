@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Elementor Breakout Sections
  * Description: Bring back full-width breakout sections for Elementor Container layouts.
- * Version: 0.1.3
+ * Version: 0.1.4
  * Author: #dezemberundjuli
  * Author URI: https://dezemberundjuli.ch
  * License: MIT
@@ -13,7 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'dj_BREAKOUT_SECTIONS_VERSION', '0.1.0' );
+define( 'dj_BREAKOUT_SECTIONS_VERSION', '0.1.4' );
 define( 'dj_BREAKOUT_SECTIONS_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 
 function dj_breakout_sections_enqueue_assets() {
